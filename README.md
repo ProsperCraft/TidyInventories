@@ -1,8 +1,8 @@
 # Tidy Inventories and Auto Crafting
 
-Autosort all of your chests, and autocraft from chests with + in handbook.
+Sort all of your chests by theme, and autocraft from chests with + in handbook.
 
-Everything happens on the player's side, so it also works on servers that do not have it. A server that has it gives it to every player who joins. For Vintage Story 1.22.7 and 1.22.8.
+Everything happens on the player's side, so it also works on servers that do not have it. A server that has it gives it to every player who joins. Needs Vintage Story 1.22.8.
 
 ## Crafting from chests
 
@@ -22,11 +22,25 @@ Keep the inventory window open while the grid fills. Closing it makes the game r
 
 With an empty cursor, middle-click a slot:
 
-- **Chest:** sorts every open chest together. Each kind of item goes to the chest that already holds the most of it, then each chest is alphabetized.
+- **Chest:** sorts every open chest together. Each kind of item goes to the chest that already holds the most of it, then each chest is ordered by kind and name.
 - **Backpack:** puts your backpack items away in open chests within reach, or just sorts your bags if none are open.
 - **Hotbar:** sorts the ten main slots.
 
-Or type `.tidy nearby` to open the chests in reach, sort them, and put your backpack items away. Your hotbar is left alone.
+### Sorting by theme
+
+Type `.tidy nearby` to organize everything in reach at once:
+
+1. It opens the chests in reach and merges part stacks across all of them.
+2. Each chest gets one theme: stone and earth; metal, ore and machine parts; wood and fibre; leather, bone and creature parts; plants and seeds; food; tools and weapons; clothes, books and keepsakes; or light, furniture and decor.
+3. Items of one kind are placed together, then by name, and your backpack items are put away too. Your hotbar is left alone.
+4. The chat lists what is in each chest.
+
+- A chest keeps the theme it already holds the most of, so doing it again moves little or nothing.
+- With fewer chests than themes, related themes share a chest. A theme too big for one chest gets several. Spare chests are left empty.
+- Food goes where it keeps longest, such as a storage vessel.
+- Nothing is ever moved from a chest into your bags.
+
+A big, completely full wall can take several minutes, and you need to stay close. `.tidy rate 250` makes it about three times as fast.
 
 Supported storage includes chests, baskets and storage vessels. Machines, shops and tabbed storage are not touched. There is no limit on the number of chests; big sorts just take longer.
 
@@ -43,10 +57,10 @@ By default the mod opens only chests you could right-click yourself: within norm
 | Command | What it does |
 |---|---|
 | `.tidy` | Help |
-| `.tidy nearby` | Open the chests in reach, sort them, put backpack items away |
+| `.tidy nearby` | Open the chests in reach, give each one a theme, put backpack items away |
 | `.tidy status` | What it is doing now |
 | `.tidy stop` | Cancel |
-| `.tidy rate 1500` | Pause between sorting moves, 500–5000 ms (default 750) |
+| `.tidy rate 1500` | Pause between sorting moves, 250–5000 ms (default 750) |
 | `.tidy walls on` / `off` | Include chests you cannot see (default off) |
 
 ## Settings
@@ -55,7 +69,7 @@ By default the mod opens only chests you could right-click yourself: within norm
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `IntervalMs` | 750 | Pause after each sorting move (500–5000) |
+| `IntervalMs` | 750 | Pause after each sorting move (250–5000) |
 | `CraftIntervalMs` | 250 | Pause after each crafting move (100–5000) |
 | `TimeoutMs` | 6000 | How long to wait for the server (4000–30000) |
 | `OpenChestsBehindWalls` | false | Same as `.tidy walls` |

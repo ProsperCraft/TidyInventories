@@ -9,7 +9,7 @@ public sealed class ChestPlanner : ISortPlanner
     private readonly Dictionary<string,InventoryBase> homes = new(StringComparer.Ordinal);
     private readonly HashSet<InventoryBase> treeHomes = new(ReferenceEqualityComparer.Instance);
     private readonly HashSet<InventoryBase>? destinations;
-    private readonly SortPlanner consolidate = new(true,true), tidy = new(true);
+    private readonly SortPlanner consolidate = new(true,true), tidy = new(true,false,true);
     private int stage, pass, source, target;
     public bool Complete => stage==2 && tidy.Complete;
     public static bool IsTreeSeed(ItemStack stack) => stack.Collectible.Code.Path.Split('-')[0] is "treeseed" or "trees" || stack.Collectible.GetType().Name=="ItemTreeSeed";

@@ -5,13 +5,15 @@ using Vintagestory.API.Common;
 using Vintagestory.API.MathTools;
 using Vintagestory.Common;
 
+// "old" runs everything but themed sorting, "themes N" only themed sorting with random seed N; no argument runs all.
+string part=args.Length>0 ? args[0] : ""; int seed=args.Length>1 ? int.Parse(args[1]) : 60;
 int checks=0;
 void Check(bool value,string message) { checks++; if(!value) throw new Exception(message); }
 var items=Enumerable.Range(1,256).Select(i=>new TestItem { ItemId=i, Code=new AssetLocation($"game:test{i:D3}"),MaxStackSize=64 }).ToArray();
 List<SlotAddress> Slots(params TestInventory[] inventories) => inventories.SelectMany(inv=>Enumerable.Range(0,inv.Count).Select(i=>new SlotAddress(inv,i,inv[i]))).ToList();
 StackState[] Read(List<SlotAddress> slots) => slots.Select(s=>StackState.Read(s.Slot)).ToArray();
 string Totals(List<SlotAddress> slots) => string.Join(";",Read(slots).Where(s=>s.Quantity>0).GroupBy(s=>s.Identity).OrderBy(g=>g.Key).Select(g=>$"{g.Key}:{g.Sum(s=>s.Quantity)}"));
-int Run(List<SlotAddress> slots,bool sorted=true,ISortPlanner? supplied=null)
+int Run(List<SlotAddress> slots,bool sorted=true,ISortPlanner? supplied=null,int budget=97)
 {
     string conserved=Totals(slots);
     var planner=supplied ?? new SortPlanner();
@@ -20,7 +22,7 @@ int Run(List<SlotAddress> slots,bool sorted=true,ISortPlanner? supplied=null)
     {
         Check(++steps<20000,"planner terminates");
         var before=Read(slots);
-        var move=planner.Step(slots,before,97); // Force planning across ticks.
+        var move=planner.Step(slots,before,budget); // By default force planning across ticks.
         Check(Read(slots).Zip(before).All(p=>p.First.Same(p.Second)),"planning does not mutate slots");
         if(move==null) continue;
         Check(++moves<2000,"bounded move count");
@@ -121,7 +123,7 @@ void ChestRun(params TestInventory[] chests)
     foreach(var chest in chests)
     {
         var state=Read(Slots(chest));
-        Check(state.Zip(state.Skip(1)).All(p=>StackState.Compare(p.First,p.Second)<=0),"each ordinary chest alphabetized without undoing category homes");
+        Check(state.Zip(state.Skip(1)).All(p=>StackState.Compare(p.First,p.Second,true)<=0),"each ordinary chest grouped by kind and alphabetized without undoing category homes");
     }
 }
 var seedHome=new TestInventory(4,"chest-seeds"); var metalHome=new TestInventory(4,"chest-metals");
@@ -222,7 +224,7 @@ pacer.Cancel(2300,6000); Check(!pacer.Ready(8099),"repeated cancellation retains
 pacer.Sent(9000,750); pacer.Confirmed(12000,750);
 Check(!pacer.Ready(14999) && pacer.Ready(15000),"latency slows the next request, never catches up");
 var config=new SortConfig { IntervalMs=1,TimeoutMs=1 }; config.Normalize();
-Check(config.IntervalMs==500 && config.TimeoutMs==4000,"configuration cannot enable unbounded rate");
+Check(config.IntervalMs==250 && config.TimeoutMs==4000,"configuration cannot enable unbounded rate");
 
 // Carried contents are sources, never category homes, even when they outnumber chest contents.
 var depositBag=new TestInventory(5,"backpack-deposit");
@@ -306,6 +308,8 @@ try
 }
 finally { harmony.UnpatchAll(harmony.Id); }
 
+if(part!="themes")
+{
 // ---- No container cap (0.4.1): 40 chests / 1080 slots, run twice: the first run includes one-time JIT ----
 for(int bigRound=0;bigRound<2;bigRound++)
 {
@@ -337,6 +341,7 @@ for(int bigRound=0;bigRound<2;bigRound++)
     Check(Totals(slots)==before,"large job conserves every item");
     if(bigRound==1) Check(worst<=6,"large job planner ticks stay short once compiled, worst "+worst+" ms");
     Console.WriteLine($"Large job round {bigRound+1}: 40 chests, 1080 slots, {moves} moves, {steps} planner ticks, {watch.ElapsedMilliseconds} ms planning, first tick (JIT) {firstTick} ms, worst later planner tick {worst} ms, worst slot read {worstRead} ms.");
+}
 }
 // ---- Handbook + crafting planner (0.4.0) ----
 var stick=new TestItem { ItemId=400,Code=new AssetLocation("game:stick"),MaxStackSize=64 };
@@ -588,10 +593,115 @@ finally { harmony.UnpatchAll(harmony.Id); HandbookPlusButton.Dispose(); }
     var small=Slots(other,seeds,home); Run(small,false,new ChestPlanner(small));
     Check(home.Sum(s=>s.StackSize)==19 && seeds.Sum(s=>s.StackSize)==30,"a full 16-stack marks a tree-seed chest");
 }
+// ---- Themed sorting (0.6.0) ----
+if(part!="old")
+{
+    var made=new Dictionary<string,TestItem>();
+    TestItem Make(string code,int max=64) { if(!made.TryGetValue(code,out var item)) made[code]=item=new TestItem { ItemId=5000+made.Count,Code=new AssetLocation(code),MaxStackSize=max }; return item; }
+    int ThemeRun(List<SlotAddress> slots,InventoryBase[] chests,string label,int limit=int.MaxValue,int budget=100000)
+    {
+        var bagsBefore=Totals(slots.Where(s=>!chests.Contains(s.Inventory)).ToList());
+        var planner=new ThemePlanner(slots,chests); int moves=Run(slots,false,planner,budget);
+        Check(planner.Complete && moves<=limit,$"{label}: {moves} moves, limit {limit}");
+        return moves;
+    }
+    int ThemeOf(ItemSlot s) => Themes.Theme(s.Itemstack!.Collectible);
+    // A real, completely full chest wall: seven chests and 500 stacks, then with two chests more.
+    // The snapshot is not published; without it a made-up wall of the same shape is used.
+    var snapshot=Path.Combine(AppContext.BaseDirectory,"walls.json");
+    string[] words=["stone","rock","clay","ingot","ore","gear","log","plank","resin","leather","bone","flower","seeds","axe","knife","clothes","armor","lantern","bed","clutter"];
+    var walls=File.Exists(snapshot) ? Newtonsoft.Json.Linq.JArray.Parse(File.ReadAllText(snapshot)) : new Newtonsoft.Json.Linq.JArray(Enumerable.Range(0,2).Select(w=>{
+        var pick=new Random(7+w); return new Newtonsoft.Json.Linq.JArray(Enumerable.Range(0,500).Where(i=>w==0 || i%6!=0).Select(i=>new Newtonsoft.Json.Linq.JArray(
+            i<100?0:i<200?1:i<232?2:i<264?3:i<364?4:i<432?5:6,i<200?i%100:i<232?i-200:i<264?i-232:i<364?i-264:i<432?i-364:i-432,"game:"+words[pick.Next(20)]+"-"+pick.Next(12),pick.Next(1,65),64,"","",1))); }));
+    int[][] sizes=[[100,100,32,32,100,68,68],[100,100,32,32,100,68,48,68,48]];
+    for(int w=0;w<2;w++)
+    {
+        var wall=sizes[w].Select((n,i)=>new TestInventory(n,"chest-wall"+w+"-"+i)).ToArray();
+        foreach(var x in walls[w])
+        {
+            var stack=new ItemStack(Make((string)x[2]!,(int)x[4]!),(int)x[3]!);
+            if(((string)x[6]!).Length>4) stack.Attributes.SetString("identity",(string)x[6]!);
+            wall[(int)x[0]!][(int)x[1]!].Itemstack=stack;
+        }
+        var slots=Slots(wall); int stacks=slots.Count(s=>!s.Slot.Empty);
+        var clock=System.Diagnostics.Stopwatch.StartNew(); int moves=ThemeRun(slots,wall,"real wall"); 
+        Console.WriteLine($"Real wall {w+1}: {stacks} stacks to {slots.Count(s=>!s.Slot.Empty)}, {moves} moves, {clock.ElapsedMilliseconds} ms");
+        foreach(var chest in wall) Console.WriteLine($"   {chest.InventoryID}: {chest.Count(s=>!s.Empty)} of {chest.Count}: "+string.Join(", ",chest.Where(s=>!s.Empty).GroupBy(ThemeOf).OrderByDescending(g=>g.Count()).Select(g=>Themes.Names[g.Key]+" "+g.Count())));
+        Console.WriteLine("   decor kinds: "+string.Join(" ",slots.Where(s=>!s.Slot.Empty && ThemeOf(s.Slot)==Themes.Decor).Select(s=>Themes.Kind(s.Slot.Itemstack!.Collectible)).Distinct().Order()));
+        Check(Read(slots).Where(s=>s.Quantity>0).GroupBy(s=>(s.Identity,s.MergeState)).All(g=>g.Count(s=>s.Quantity<slots.First(x=>!x.Slot.Empty && StackState.Read(x.Slot).Identity==s.Identity).Slot.Itemstack!.Collectible.MaxStackSize)<=1),"real wall: at most one part stack of each item");
+        Check(slots.Where(s=>!s.Slot.Empty).GroupBy(s=>ThemeOf(s.Slot)).Where(g=>g.Count()>=4).All(g=>g.Select(s=>s.Inventory).Distinct().Count()==1),"real wall: every theme sits in one chest");
+        Check(ThemeRun(slots,wall,"real wall again")==0,"real wall: sorting twice moves nothing");
+        Check(Run(slots,false,new ChestPlanner(slots))==0,"real wall: a middle-click afterwards changes nothing");
+        // Something new from a backpack goes to its theme's chest.
+        var bag=new TestInventory(4,"backpack-w"+w); bag[0].Itemstack=new(Make("game:axe-felling-copper",1),1); bag[1].Itemstack=new(Make("game:rock-obsidian"),10);
+        ThemeRun(Slots([..wall,bag]),wall,"deposit"); Check(bag.All(s=>s.Empty),"carried items are put away by theme");
+    }
+    // Random storage: different sizes, fullness and numbers of chests. Everything ends, nothing is lost, bags never receive chest items.
+    var rng=new Random(seed); string[] codes=walls[0].Select(x=>(string)x[2]!).Distinct().ToArray(); int unstable2=0,rounds=150; long worstPlan=0;
+    for(int round=0;round<rounds;round++)
+    {
+        var chests=Enumerable.Range(0,rng.Next(1,14)).Select(i=>new TestInventory(new[]{ 4,8,16,32,48,68 }[rng.Next(6)],$"chest-t{round}-{i:D2}")).ToArray();
+        var bag=new TestInventory(rng.Next(1,20),"backpack-t"+round); double fill=rng.NextDouble()<0.3 ? 1 : rng.NextDouble();
+        foreach(var inv in chests.Append(bag)) for(int i=0;i<inv.Count;i++) if(rng.NextDouble()<fill)
+        { string code=codes[rng.Next(codes.Length)]; int max=made[code].MaxStackSize; inv[i].Itemstack=new(made[code],rng.Next(1,max+1)); }
+        var slots=Slots([..chests,bag]); int bagCount=bag.Count(s=>!s.Empty); int chestCount=chests.Sum(c=>c.Count(s=>!s.Empty));
+        var timer=System.Diagnostics.Stopwatch.StartNew(); ThemeRun(slots,chests,"random "+round,2*slots.Count,round%10==0 ? 97 : 100000);
+        worstPlan=Math.Max(worstPlan,timer.ElapsedMilliseconds);
+        Check(bag.Count(s=>!s.Empty)<=bagCount,"bags never receive chest items");
+        Check(bag.All(s=>s.Empty) || chests.All(c=>c.All(s=>!s.Empty)),"carried items stay only when every chest is full");
+        var rest=Slots([..chests,bag]); if(ThemeRun(rest,chests,"random again "+round)>0) unstable2++;
+    }
+    Console.WriteLine($"Random storage: {rounds} rounds, {unstable2} moved something on a second sort, longest whole run {worstPlan} ms");
+    Check(unstable2<=rounds/10,"sorting again rarely moves anything, "+unstable2+" of "+rounds);
+    // Food goes where it keeps longest; a refused move is skipped; a second planner keeps the roles of the first.
+    var vessel=new TestInventory(12,"chest-vessel") { Spoil=0.5f }; var plain=new TestInventory(12,"chest-plain");
+    for(int i=0;i<6;i++) { plain[i].Itemstack=new(Make("game:vegetable-v"+i),5); vessel[i].Itemstack=new(Make("game:stone-s"+i),5); }
+    ThemeRun(Slots(plain,vessel),[plain,vessel],"food"); Check(vessel.Where(s=>!s.Empty).All(s=>ThemeOf(s)==Themes.Food) && plain.Where(s=>!s.Empty).All(s=>ThemeOf(s)==Themes.Stone),"food moves to the storage vessel");
+    var refusedSlots=Slots(plain,vessel); (plain[0].Itemstack,vessel[0].Itemstack)=(vessel[0].Itemstack,plain[0].Itemstack);
+    var stubborn=new ThemePlanner(refusedSlots,[plain,vessel]); int tries=0;
+    while(!stubborn.Complete) { Check(++tries<1000,"refused themed moves end"); var m=stubborn.Step(refusedSlots,Read(refusedSlots),97); if(m!=null) stubborn.MoveRejected(m); }
+    var half=new[] { new TestInventory(20,"chest-half1"),new TestInventory(20,"chest-half2") };
+    for(int i=0;i<16;i++) half[i%2][i/2].Itemstack=new(Make((i%4<2 ? "game:stone-h" : "game:plank-h")+i),1);
+    var halfSlots=Slots(half); var first=new ThemePlanner(halfSlots,half); SortMove? mv=null; while(mv==null) mv=first.Step(halfSlots,Read(halfSlots));
+    var roles=first.Roles; Run(halfSlots,false,new ThemePlanner(halfSlots,half,roles));
+    Check(half.All(c=>roles[c].Contains(ThemeOf(c.First(s=>!s.Empty))) && c.Where(s=>!s.Empty).Select(ThemeOf).Distinct().Count()==1),"planning again halfway keeps each chest's theme");
+    // A locked-type slot is respected.
+    var special=new TestInventory(3,"chest-special"); special[0]=new RestrictedSlot(special,"game:stone-only"); special[1].Itemstack=new(Make("game:stone-aa"),1); special[2].Itemstack=new(Make("game:stone-bb"),1);
+    ThemeRun(Slots(special),[special],"restricted"); Check(special[0].Empty,"themed sorting respects restricted slots");
+    // Nine themes in three to eight chests: the pairing search must not stall a frame either.
+    for(int few=3;few<=8;few++)
+    {
+        var fewChests=Enumerable.Range(0,few).Select(i=>new TestInventory(500/few+8,$"chest-few{few}-{i}")).ToArray(); int made2=0;
+        foreach(var x in walls[0].Take(430)) { fewChests[made2%few][made2/few].Itemstack=new(made[(string)x[2]!],Math.Min((int)x[3]!,made[(string)x[2]!].MaxStackSize)); made2++; }
+        var fewSlots=Slots(fewChests); var fewPlan=new ThemePlanner(fewSlots,fewChests); long worst2=0; int moved=0;
+        while(!fewPlan.Complete)
+        {
+            var st=Read(fewSlots); var tick=System.Diagnostics.Stopwatch.StartNew(); var m=fewPlan.Step(fewSlots,st); worst2=Math.Max(worst2,tick.ElapsedMilliseconds); if(m==null) continue; moved++;
+            if(m.Swap) fewSlots[m.Target].Slot.TryFlipWith(fewSlots[m.Source].Slot); else { var op=new ItemStackMoveOperation(null!,EnumMouseButton.Left,0,EnumMergePriority.AutoMerge,m.Quantity); fewSlots[m.Source].Slot.TryPutInto(fewSlots[m.Target].Slot,ref op); }
+            fewPlan.MoveCompleted(m);
+        }
+        int splits=fewSlots.Where(s=>!s.Slot.Empty).GroupBy(s=>ThemeOf(s.Slot)).Sum(g=>g.Select(s=>s.Inventory).Distinct().Count()-1);
+        Console.WriteLine($"{few} chests of {fewChests[0].Count}: {moved} moves, {splits} theme splits, longest planner tick {worst2} ms"); Check(worst2<=80,"pairing search stays short, "+worst2+" ms");
+    }
+    // Forty chests at once.
+    var many=Enumerable.Range(0,40).Select(i=>new TestInventory(27,$"chest-many-{i:D2}")).ToArray();
+    foreach(var chest in many) for(int i=0;i<27;i++) if(rng.NextDouble()<0.7) { string code=codes[rng.Next(codes.Length)]; chest[i].Itemstack=new(made[code],rng.Next(1,made[code].MaxStackSize+1)); }
+    var manySlots=Slots(many); var big=new ThemePlanner(manySlots,many); long worstTick=0; int n2=0; bool warm=false;
+    while(!big.Complete)
+    {
+        var st=Read(manySlots); var tick=System.Diagnostics.Stopwatch.StartNew(); var m=big.Step(manySlots,st); if(warm) worstTick=Math.Max(worstTick,tick.ElapsedMilliseconds); warm=true;
+        if(m==null) continue; n2++;
+        if(m.Swap) manySlots[m.Target].Slot.TryFlipWith(manySlots[m.Source].Slot); else { var op=new ItemStackMoveOperation(null!,EnumMouseButton.Left,0,EnumMergePriority.AutoMerge,m.Quantity); manySlots[m.Source].Slot.TryPutInto(manySlots[m.Target].Slot,ref op); }
+        big.MoveCompleted(m);
+    }
+    Console.WriteLine($"Forty chests: {n2} moves, longest planner tick {worstTick} ms"); Check(worstTick<=25,"planning forty chests does not stall a frame, "+worstTick+" ms");
+}
 Console.WriteLine($"PASS: {checks} assertions, real game merges/swaps, handbook + crafting planner, 25 randomized inventories, full 200-slot reverse sort, cross-chest conservation, attributes, capacity/restrictions, native packets, rate/cancel/latency, Harmony hooks. No live server/GUI test.");
 
 public class TestInventory : InventoryGeneric
 {
+    public float Spoil=1;
+    public override float GetTransitionSpeedMul(EnumTransitionType transType,ItemStack stack) => Spoil;
     public TestInventory(int count,string id) : base(count,id,null!) { Api=System.Reflection.DispatchProxy.Create<ICoreAPI,TestApi>(); InvNetworkUtil=new InventoryNetworkUtil(this,null!); }
     public override void DidModifyItemSlot(ItemSlot slot,ItemStack? stack=null) { }
 }

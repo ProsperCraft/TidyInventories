@@ -1,6 +1,6 @@
 {
  "type":"code", "modid":"prospertidyinventories", "name":"Tidy Inventories and Auto Crafting",
- "authors":["ProsperCraft"], "version":"0.5.1", "side":"Universal", "requiredOnClient":true, "requiredOnServer":false,
- "description":"Autosort all of your chests, and autocraft from chests with + in handbook.",
- "dependencies":{"game":"1.22.7","survival":"1.22.7"}
+ "authors":["ProsperCraft"], "version":"0.6.0", "side":"Universal", "requiredOnClient":true, "requiredOnServer":false,
+ "description":"Sort all of your chests by theme, and autocraft from chests with + in handbook.",
+ "dependencies":{"game":"1.22.8","survival":"1.22.8"}
 }

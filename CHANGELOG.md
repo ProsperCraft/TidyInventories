@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.6.0
+
+- `.tidy nearby` now organizes all chests in reach together: part stacks are merged everywhere, and each chest gets one theme, such as tools, stone or wood.
+- The chat lists what is in each chest when it is done, and says beforehand about how long a big sort takes.
+- Food goes to the container where it keeps longest.
+- Chests are ordered by kind first, then by name, so all axes or all planks sit together.
+- `.tidy rate` can go down to 250 ms.
+- Needs Vintage Story 1.22.8, which has an important security fix. 1.22.7 is no longer supported.
+
 ## 0.5.1
 
 - First public version.

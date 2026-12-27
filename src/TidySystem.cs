@@ -32,6 +32,9 @@ public sealed partial class TidySystem : ModSystem
         public bool Chests;
         public InventoryBase[] Containers=[];
         public InventoryBase[]? Destinations;
+        /// <summary>Give each chest one theme instead of following where most of each item already is.</summary>
+        public bool Themed;
+        public bool Announced;
         public int Recoveries;
         public ISortPlanner Planner = new SortPlanner();
         public SortMove? Pending;
@@ -63,15 +66,15 @@ public sealed partial class TidySystem : ModSystem
         api.Event.MouseDown += MouseDown;
         api.Event.KeyDown += KeyDown;
         var command = api.ChatCommands.Create("tidy").WithDescription("Tidy Inventories")
-            .HandleWith(_=>TextCommandResult.Success("Handbook +: open nearby storage and fill the crafting grid for that recipe (Shift: as many as possible). Middle-click backpack: deposit into open nearby storage; hotbar: main ten slots; chest: group all open chests by category. .tidy nearby: open the chests in reach, sort them and put your backpack items away. Empty cursor required. Escape or middle-click again stops; other input pauses. Also: .tidy status, .tidy stop, .tidy rate MILLISECONDS, .tidy walls on/off (include chests you cannot see; off by default)."));
+            .HandleWith(_=>TextCommandResult.Success("Handbook +: open nearby storage and fill the crafting grid for that recipe (Shift: as many as possible). Middle-click backpack: deposit into open nearby storage; hotbar: main ten slots; chest: group all open chests by category. .tidy nearby: open the chests in reach, give each one a theme (tools, stone, wood and so on), merge part stacks and put your backpack items away. Empty cursor required. Escape or middle-click again stops; other input pauses. Also: .tidy status, .tidy stop, .tidy rate MILLISECONDS, .tidy walls on/off (include chests you cannot see; off by default)."));
         command.BeginSubCommand("status").WithDescription("Sorter status").HandleWith(_=>TextCommandResult.Success(status)).EndSubCommand()
-            .BeginSubCommand("nearby").WithDescription("Open the chests in reach, sort them and put backpack items away").HandleWith(_=>BeginNearby()).EndSubCommand()
+            .BeginSubCommand("nearby").WithDescription("Open the chests in reach, give each one a theme and put backpack items away").HandleWith(_=>BeginNearby()).EndSubCommand()
             .BeginSubCommand("stop").WithDescription("Stop sorting").HandleWith(_=>{ Stop("Stopped."); return TextCommandResult.Success(status); }).EndSubCommand()
-            .BeginSubCommand("rate").WithDescription("Minimum pause after a confirmed transfer, 500–5000 milliseconds")
+            .BeginSubCommand("rate").WithDescription("Minimum pause after a confirmed transfer, 250–5000 milliseconds")
             .WithArgs(api.ChatCommands.Parsers.Int("milliseconds"))
             .HandleWith(args=>{
                 int value=(int)args[0];
-                if (value<500 || value>5000) return TextCommandResult.Error("Choose 500–5000 ms; 750 ms is the default.");
+                if (value<250 || value>5000) return TextCommandResult.Error("Choose 250–5000 ms; 750 ms is the default.");
                 Stop("Rate changed."); config.IntervalMs=value; api.StoreModConfig(config,ConfigFile);
                 return TextCommandResult.Success($"Minimum quiet interval: {value} ms. Transfers also wait for server state; no catch-up bursts.");
             }).EndSubCommand()
@@ -155,19 +158,19 @@ public sealed partial class TidySystem : ModSystem
         CreateJob(selected,dialog,chests,backpackToChests && nearby.Length>0 ? nearby : null);
         Tell($"Sorting {(backpackToChests && nearby.Length>0 ? "backpack into nearby open chest storage, grouped by category" : chests ? selected.Length+" open chest(s), grouping by category majority" : clicked is InventoryPlayerHotbar ? "main hotbar" : "carried storage")}; minimum {config.IntervalMs} ms pause after each confirmed transfer. Middle-click again or Escape to stop; other input pauses briefly.");
     }
-    private void CreateJob(InventoryBase[] inventories,GuiDialog? dialog,bool chests,InventoryBase[]? destinations)
+    private void CreateJob(InventoryBase[] inventories,GuiDialog? dialog,bool chests,InventoryBase[]? destinations,bool themed=false)
     {
         if(inventories.Length==0) throw new InvalidOperationException("No inventories selected.");
         var slots=Capture(inventories);
         if(slots.Count<2) throw new InvalidOperationException("At least two usable storage slots are needed.");
         job=new Job { Inventories=inventories,Dialog=dialog,Chests=chests,Containers=inventories.Where(IsChest).ToArray(),
-            Destinations=destinations,Keys=slots.Select(s=>s.Key).ToArray(),Baseline=Read(slots),
-            Planner=chests ? new ChestPlanner(slots,destinations) : new SortPlanner() };
+            Destinations=destinations,Themed=themed,Keys=slots.Select(s=>s.Key).ToArray(),Baseline=Read(slots),
+            Planner=themed ? new ThemePlanner(slots,destinations!) : chests ? new ChestPlanner(slots,destinations) : new SortPlanner() };
     }
     private void Replan(Job current,List<SlotAddress> slots,string reason)
     {
         current.Keys=slots.Select(s=>s.Key).ToArray(); current.Baseline=Read(slots);
-        current.Planner=current.Chests ? new ChestPlanner(slots,current.Destinations) : new SortPlanner();
+        current.Planner=current.Themed ? new ThemePlanner(slots,current.Destinations!,(current.Planner as ThemePlanner)?.Roles) : current.Chests ? new ChestPlanner(slots,current.Destinations) : new SortPlanner();
         pauseUntil=Environment.TickCount64+Math.Max(1000,config.IntervalMs);
         status=reason+"; continuing after a quiet interval.";
         api.Logger.Notification("[Tidy Inventories] {0}",status);
@@ -294,9 +297,15 @@ public sealed partial class TidySystem : ModSystem
         var move=current.Planner.Step(slots,state);
         if(move==null)
         {
+            if(current.Planner is ThemePlanner { Planned:>20 } planned && !current.Announced)
+            {
+                current.Announced=true;
+                Tell($"Part stacks merged. {planned.Planned} moves to go, about {Math.Max(1,(int)Math.Ceiling(planned.Planned*(config.IntervalMs+150)/60000.0))} minute(s). Stay close; Escape stops.");
+            }
             if(current.Planner.Complete)
             {
                 int count=current.Completed;
+                if(current.Planner is ThemePlanner themes) { job=null; TellThemes(themes,slots,count,current.Refused); return; }
                 string detail=current.Planner is ChestPlanner chestPlanner ? chestPlanner.Remaining(slots) : "Slot restrictions may limit ordering.";
                 job=null; Tell($"Sort finished: {count} transfers confirmed. {detail} {skippedSlots} unavailable/aliased slot(s) skipped; {current.Refused} transfer(s) declined by server.");
                 api.Logger.Notification("[Tidy Inventories] {0}",detail);
@@ -314,6 +323,17 @@ public sealed partial class TidySystem : ModSystem
         current.Replies=new(slots[move.Source].Inventory.InventoryID,slots[move.Target].Inventory.InventoryID);
         var chest=IsChest(slots[move.Target].Inventory) ? slots[move.Target].Inventory : IsChest(slots[move.Source].Inventory) ? slots[move.Source].Inventory : null;
         SortPackets.Send(api.Network,packet,chest);
+    }
+    private void TellThemes(ThemePlanner themes,List<SlotAddress> slots,int moves,int refused)
+    {
+        var report=themes.Report(slots).OrderByDescending(r=>r.Chest.Pos?.Y ?? 0).ThenBy(r=>r.Chest.Pos?.X ?? 0).ThenBy(r=>r.Chest.Pos?.Z ?? 0).ToArray();
+        string extra=(themes.NoRoom>0 ? $" {themes.NoRoom} backpack stack(s) did not fit." : "")+(refused>0 ? $" The server declined {refused} move(s)." : "");
+        Tell($"Done: {report.Length} chest(s) sorted with {moves} moves.{extra}");
+        var spawn=api.World.DefaultSpawnPosition?.AsBlockPos;
+        foreach(var (chest,text) in report.Take(20))
+            api.ShowChatMessage(chest.Pos==null ? "  "+text : $"  {chest.Pos.X-(spawn?.X ?? 0)}, {chest.Pos.Y}, {chest.Pos.Z-(spawn?.Z ?? 0)}: {text}");
+        if(report.Length>20) api.ShowChatMessage($"  and {report.Length-20} more.");
+        foreach(var (chest,text) in report) api.Logger.Notification("[Tidy Inventories] {0}: {1}",chest.InventoryID,text);
     }
     private void MouseDown(MouseEvent args)
     {

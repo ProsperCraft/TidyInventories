@@ -166,7 +166,7 @@ public sealed partial class TidySystem
         opening=null;
         if(current.Then!=null) { current.Then(chests,current.Skipped); return; }
         if(chests.Length==0) { Tell("No containers opened and remained available. Check access and reach."); return; }
-        CreateJob(chests.Concat(CarriedStorage()).Distinct().ToArray(),null,true,chests);
-        Tell($"Sorting {chests.Length} nearby container(s) and depositing backpack contents; {current.Skipped} container(s) skipped. Main hotbar stays separate.");
+        CreateJob(chests.Concat(CarriedStorage()).Distinct().ToArray(),null,true,chests,true);
+        Tell($"Sorting {chests.Length} nearby container(s) by theme and putting your backpack items away; {current.Skipped} container(s) skipped. Your hotbar is left alone.");
     }
 }
